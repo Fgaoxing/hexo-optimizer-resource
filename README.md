@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/hexo-optimizer-resource.svg" alt="Hexo Optimizer Resource" width="820">
+  <img src="assets/headimg.svg" alt="Hexo Optimizer Resource" width="820">
 </p>
 
 Hexo 资源优化器。

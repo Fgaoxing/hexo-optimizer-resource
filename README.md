@@ -1,10 +1,8 @@
-# Hexo Optimizer Resource
-
 <p align="center">
   <img src="assets/hexo-optimizer-resource.svg" alt="Hexo Optimizer Resource" width="820">
 </p>
 
-Hexo 独立构建优化包（大站点优先）。
+Hexo 资源优化器。
 
 - `renderer.js`：EJS 模板预合并 + 编译缓存劫持（只做 EJS 合并，不处理 Markdown）
 - `optimizer.js`：HTML/CSS/JS 压缩，CSS 打包/分片/无用选择器裁剪
@@ -45,7 +43,7 @@ optimizer:
   log_stats: true
 ```
 
-## Accelerator（仅 EJS 合并）
+## Accelerator（EJS 合并）
 
 | 选项 | 类型 | 默认值 | 说明 |
 |---|---|---:|---|

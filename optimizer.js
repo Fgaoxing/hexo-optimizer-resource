@@ -313,6 +313,8 @@ async function expandCssImports(css, routePath, route, seen, stack, imported) {
 }
 
 function register(hexo) {
+  if (!hexo || hexo.__jian_optimizer_registered) return;
+  hexo.__jian_optimizer_registered = true;
 hexo.extend.filter.register('after_generate', async function () {
   const site = (this.config) || {};
   const themeCfg = (this.theme && this.theme.config) || {};

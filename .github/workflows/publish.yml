@@ -22,7 +22,8 @@ jobs:
           node-version: 20
           registry-url: https://registry.npmjs.org
 
-      - name: Publish to npm
+      - name: Update npm
+        run: npm install -g npm@latest
+
+      - name: Publish to npm (Trusted Publisher)
         run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

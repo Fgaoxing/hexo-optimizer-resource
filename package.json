@@ -1,0 +1,12 @@
+{
+  "name": "hexo-optimizer-resource",
+  "version": "0.1.0",
+  "description": "Hexo Optimizer Resource - independent build accelerator and optimizer for Hexo.",
+  "main": "index.js",
+  "license": "MIT",
+  "keywords": ["hexo", "optimizer", "accelerator", "html", "css", "js", "cache"],
+  "files": ["index.js", "accelerator.js", "optimizer.js", "README.md"],
+  "peerDependencies": {
+    "hexo": ">=6.0.0"
+  }
+}

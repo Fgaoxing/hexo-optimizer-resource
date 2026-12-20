@@ -13,12 +13,7 @@ const path = require('path');
 const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
-let _accel;
-function getAccel(){ if (_accel !== undefined) return _accel; try { _accel = require('./accelerator'); } catch(e) { _accel = null; } return _accel; }
-
-function fetchText(url, timeout = 5000, hexo) {
-  const acc = getAccel();
-  if (acc && hexo) return acc.fetchTextCached(hexo, url, timeout, { disk: false, key: 'text:' + url });
+function fetchText(url, timeout = 5000) {
   return new Promise((resolve) => {
     try {
       const lib = url.startsWith('https:') ? https : http;
@@ -30,11 +25,11 @@ function fetchText(url, timeout = 5000, hexo) {
         if (res.statusCode !== 200) { res.resume(); return resolve(''); }
         let data = '';
         res.setEncoding('utf8');
-        res.on('data', (c) => { data += c; if (data.length > 800000) { try { req.destroy(); } catch(e) {} } });
+        res.on('data', (c) => { data += c; if (data.length > 800000) { try { req.destroy(); } catch (e) {} } });
         res.on('end', () => resolve(data));
       });
       req.on('error', () => resolve(''));
-      req.on('timeout', () => { try { req.destroy(); } catch(e) {} resolve(''); });
+      req.on('timeout', () => { try { req.destroy(); } catch (e) {} resolve(''); });
     } catch (e) { resolve(''); }
   });
 }
@@ -130,35 +125,15 @@ function mergeCssDeclarations(css) {
   try { return process(css); } catch(e) { return css; }
 }
 
+const _minify = require('./minify');
 function minifyCSS(css, opts) {
   opts = opts || {};
-  if (opts.merge_props) css = mergeCssDeclarations(css);
-  // conservative minify (avoid breaking calc/selector operators)
-  const stash = [];
-  css = css.replace(/("([^"\\]|\\.)*"|'([^'\\]|\\.)*')/g, function(m){
-    const i = stash.push(m) - 1; return `___STR_${i}___`;
-  });
-  css = css
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/\s+/g, ' ')
-    .replace(/\s*\{\s*/g, '{')
-    .replace(/\s*\}\s*/g, '}')
-    .replace(/\s*;\s*/g, ';')
-    .replace(/\s*,\s*/g, ',')
-    .replace(/\s*:\s*/g, ':')
-    .replace(/;}/g, '}')
-    .trim();
-  css = css.replace(/___STR_(\d+)___/g, function(_,i){ return stash[Number(i)] || ''; });
-  return css;
+  let c = String(css || '');
+  if (opts.merge_props) c = mergeCssDeclarations(c);
+  return _minify.minifyCSS(c, opts);
 }
 function minifyJS(js) {
-  return js
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/(^|[^:\\])\/\/.*$/gm, '$1')
-    .replace(/^\s+/gm, '')
-    .replace(/\s+$/gm, '')
-    .replace(/\n{2,}/g, '\n')
-    .trim();
+  return _minify.minifyJS(js);
 }
 
 function minifyHTML(html, cfg) {
@@ -213,16 +188,22 @@ function extractDeps(html) {
   const js = [];
   const externalJs = [];
   const linkRe = /<link\b[^>]*rel=["']stylesheet["'][^>]*href=["']([^"']+)["'][^>]*>/gi;
-  const scriptRe = /<script\b[^>]*src=["']([^"']+)["'][^>]*><\/script>/gi;
+  const scriptRe = /<script\b([^>]*)src=["']([^"']+)["']([^>]*)><\/script>/gi;
   let m;
   while ((m = linkRe.exec(html))) {
     const src = m[1];
     if (isLocalAsset(src)) css.push(normalizeRoute(src));
   }
   while ((m = scriptRe.exec(html))) {
-    const src = m[1];
-    if (isLocalAsset(src)) js.push(normalizeRoute(src));
-    else if (/^https?:\/\//i.test(src)) externalJs.push(src);
+    const attrs = String(m[1] || '') + ' ' + String(m[3] || '');
+    const src = m[2];
+    const type = (attrs.match(/\btype\s*=\s*["']([^"']+)["']/i) || [,''])[1].toLowerCase();
+    const isModule = type === 'module' || /\bnomodule\b/i.test(attrs);
+    const isAsync = /\basync\b/i.test(attrs);
+    const noBundle = /\bdata-no-bundle\b/i.test(attrs) || isModule || isAsync;
+    if (isLocalAsset(src)) {
+      if (!noBundle) js.push(normalizeRoute(src));
+    } else if (/^https?:\/\//i.test(src)) externalJs.push(src);
   }
   return { css: [...new Set(css)], js: [...new Set(js)], externalJs: [...new Set(externalJs)] };
 }
@@ -240,24 +221,79 @@ function selectorUsed(token, tokenSet) {
   return tokenSet.has(name);
 }
 function pruneCSS(css, haystack) {
-  // "定型" fast path: precomputed token set (O(1) lookup) instead of repeated includes() scans
+  // Token-set based pruning. Depth-aware to avoid breaking @media/@keyframes/@supports.
   const tokenSet = (haystack && typeof haystack.has === 'function') ? haystack : buildTokenSet(String(haystack || ''));
-  return css.replace(/([^{}]+)\{([^{}]*)\}/g, (full, sel) => {
-    const s = sel.trim();
-    if (!s || s.startsWith('@') || s.includes('%')) return full;
+  function shouldKeepSelectorList(sel) {
+    const s = String(sel || '').trim();
+    if (!s) return true;
+    if (s.startsWith('@') || s.includes('%')) return true; // @keyframes steps etc
+    if (/^(from|to)$/i.test(s)) return true;
     const selectors = s.split(',').map(x => x.trim()).filter(Boolean);
-    if (!selectors.length) return full;
+    if (!selectors.length) return true;
     let hasToken = false;
-    let keep = false;
     for (const one of selectors) {
       const tokens = one.match(/[.#][A-Za-z_][A-Za-z0-9_-]*/g);
-      if (!tokens || !tokens.length) { keep = true; break; }
+      if (!tokens || !tokens.length) return true; // element/attribute/pseudo-only selector: keep
       hasToken = true;
-      if (tokens.some(t => selectorUsed(t, tokenSet))) { keep = true; break; }
+      if (tokens.some(t => selectorUsed(t, tokenSet))) return true;
     }
-    if (hasToken && !keep) return '';
-    return full;
-  });
+    return !hasToken;
+  }
+  function walk(input, insideKeyframes) {
+    let out = '';
+    let i = 0;
+    while (i < input.length) {
+      if (input.slice(i, i + 2) === '/*') {
+        const j = input.indexOf('*/', i + 2);
+        const end = j === -1 ? input.length : j + 2;
+        out += input.slice(i, end);
+        i = end;
+        continue;
+      }
+      const brace = input.indexOf('{', i);
+      if (brace === -1) { out += input.slice(i); break; }
+      const prelude = input.slice(i, brace);
+      // find matching brace
+      let j = brace + 1, depth = 1, quote = '';
+      while (j < input.length && depth > 0) {
+        const ch = input[j];
+        if (quote) { if (ch === quote && input[j - 1] !== '\\') quote = ''; j++; continue; }
+        if (ch === '"' || ch === "'") { quote = ch; j++; continue; }
+        if (ch === '{') depth++;
+        else if (ch === '}') depth--;
+        j++;
+      }
+      const body = input.slice(brace + 1, j - 1);
+      const sel = prelude.trim();
+      const isAt = sel.startsWith('@');
+      if (isAt) {
+        const atName = (sel.match(/^@([a-zA-Z-]+)/) || [,''])[1].toLowerCase();
+        const isKeyframes = atName.includes('keyframes');
+        const isGroup = atName === 'media' || atName === 'supports' || atName === 'container' || atName === 'layer' || atName === 'scope' || atName === 'document';
+        if (isGroup) {
+          const inner = walk(body, false);
+          if (inner.trim()) out += prelude + '{' + inner + '}';
+        } else if (isKeyframes) {
+          // keep keyframes intact
+          out += prelude + '{' + body + '}';
+        } else {
+          // @font-face/@property/@import-like blocks: keep
+          out += prelude + '{' + body + '}';
+        }
+      } else if (insideKeyframes) {
+        out += prelude + '{' + body + '}';
+      } else if (body.includes('{')) {
+        // unexpected nesting: keep safe
+        out += prelude + '{' + body + '}';
+      } else {
+        if (shouldKeepSelectorList(sel)) out += prelude + '{' + body + '}';
+        // else drop rule
+      }
+      i = j;
+    }
+    return out;
+  }
+  try { return walk(String(css || ''), false); } catch (e) { return css; }
 }
 
 async function readRoute(route, r) {
@@ -312,6 +348,33 @@ async function expandCssImports(css, routePath, route, seen, stack, imported) {
   return out;
 }
 
+function pMap(items, mapper, concurrency) {
+  const list = Array.isArray(items) ? items : [];
+  const limit = Math.max(1, Number(concurrency) || 8);
+  const out = new Array(list.length);
+  let i = 0;
+  const workers = new Array(Math.min(limit, list.length)).fill(0).map(async () => {
+    while (i < list.length) {
+      const idx = i++;
+      out[idx] = await mapper(list[idx], idx);
+    }
+  });
+  return Promise.all(workers).then(() => out);
+}
+
+function detectConflicts(hexo) {
+  try {
+    const deps = Object.assign({}, (hexo.config && hexo.config.dependencies) || {}, (hexo.pkg && hexo.pkg.dependencies) || {}, (hexo.pkg && hexo.pkg.devDependencies) || {});
+    const names = Object.keys(deps);
+    const known = ['hexo-minify', 'hexo-all-minifier', 'hexo-neat', 'hexo-html-minifier', 'hexo-clean-css', 'hexo-uglify', 'hexo-yui-minifier'];
+    const found = known.filter(n => names.includes(n));
+    if (found.length && !hexo.__jianOptimizerConflictWarned) {
+      hexo.__jianOptimizerConflictWarned = true;
+      hexo.log.warn('[optimizer] detected other minifier plugins: ' + found.join(', ') + '. Disable overlapping minifiers to avoid double-processing.');
+    }
+  } catch (e) {}
+}
+
 function register(hexo) {
   if (!hexo || hexo.__jian_optimizer_registered) return;
   hexo.__jian_optimizer_registered = true;
@@ -321,6 +384,9 @@ hexo.extend.filter.register('after_generate', async function () {
   const isJian = /jian/i.test(String((this.config && this.config.theme) || ''));
   const cfg = Object.assign({}, (isJian ? (themeCfg.optimizer || {}) : {}), (site.optimizer || {}));
   if (!cfg.enable) return;
+  detectConflicts(this);
+  const concurrency = Math.max(1, Number(cfg.concurrency || 8));
+  const t0 = Date.now();
 
   const route = this.route;
   const routes = route.list();
@@ -342,15 +408,19 @@ hexo.extend.filter.register('after_generate', async function () {
   }
 
   // Build haystack for selector pruning (only when needed; token-set = fast deterministic lookup)
+  // For large sites, avoid joining all HTML into one giant string.
   let haystack = null;
   if (cfg.prune_css) {
     const tokenSet = new Set();
     const addTokens = (text) => {
       if (!text) return;
       const re = /[A-Za-z_][A-Za-z0-9_-]*/g;
-      let m; while ((m = re.exec(text))) tokenSet.add(m[0]);
+      let m; while ((m = re.exec(String(text)))) tokenSet.add(m[0]);
     };
-    for (const html of Object.values(htmlMap)) addTokens(html);
+    for (const r of htmlFiles) {
+      const html = htmlMap[r];
+      if (html) addTokens(html);
+    }
     for (const r of jsFiles) {
       const js = await readRoute(route, r);
       if (js == null) continue;
@@ -358,14 +428,14 @@ hexo.extend.filter.register('after_generate', async function () {
     }
     const extList = Array.from(externalJs).slice(0, Number(cfg.max_external_js || 10));
     for (const url of extList) {
-      const txt = await fetchText(url, 5000, this);
+      const txt = await fetchText(url, 5000);
       if (txt) addTokens(txt);
     }
     haystack = tokenSet;
   }
 
   const cssBundleCache = new Map(); // key -> route
-  const jsBundleCache = new Map();
+  const minifiedJS = new Set();
 
   function splitCss(css, maxBytes) {
     if (!maxBytes || Buffer.byteLength(css, 'utf8') <= maxBytes) return [css];
@@ -403,7 +473,6 @@ hexo.extend.filter.register('after_generate', async function () {
     if (routePath.startsWith('categories/')) return 'category';
     if (routePath.startsWith('tags/')) return 'tag';
     if (/^page\//.test(routePath)) return 'home';
-    // heuristic: post pages usually have date-like dirs; pages are top-level dirs
     const parts = routePath.split('/');
     if (parts.length >= 4) return 'post';
     return 'page';
@@ -413,26 +482,26 @@ hexo.extend.filter.register('after_generate', async function () {
 
   // Optimize all JS/CSS assets by default when optimizer is enabled
   if (cfg.minify_js !== false) {
-    await Promise.all(jsFiles.map(async (f) => {
-      if (jsBundleCache.has('min:' + f)) return;
+    await pMap(jsFiles, async (f) => {
+      if (minifiedJS.has('min:' + f)) return;
       const js = await readRoute(route, f);
       if (js == null) return;
-      jsBundleCache.set('min:' + f, true);
+      minifiedJS.add('min:' + f);
       route.set(f, minifyJS(js));
-    }));
+    }, concurrency);
   }
   if (cfg.minify_css !== false) {
-    await Promise.all(cssFiles.map(async (f) => {
+    await pMap(cssFiles, async (f) => {
       if (cssBundleCache.has('min:' + f)) return;
       const css = await readRoute(route, f);
       if (css == null) return;
       cssBundleCache.set('min:' + f, true);
       route.set(f, minifyCSS(css, { merge_props: !!cfg.merge_css_props }));
-    }));
+    }, concurrency);
   }
 
-  // Rewrite HTML per page (parallel)
-  await Promise.all(htmlFiles.map(async (r) => {
+  // Rewrite HTML per page (bounded concurrency)
+  await pMap(htmlFiles, async (r) => {
     let html = htmlMap[r] || '';
     const deps = graph[r] || { css: [], js: [] };
     const pageType = pageTypeOf(r);
@@ -452,7 +521,7 @@ hexo.extend.filter.register('after_generate', async function () {
         }
         if (cfg.prune_css) combined = pruneCSS(combined, haystack);
         if (cfg.minify_css !== false) combined = minifyCSS(combined, {merge_props: !!cfg.merge_css_props});
-        const maxKb = Number(cfg.css_chunk_kb || 0);
+        const maxKb = Number(cfg.css_chunk_kb == null ? 20 : cfg.css_chunk_kb);
         const maxBytes = maxKb > 0 ? maxKb * 1024 : 0;
         const parts = splitCss(combined, maxBytes);
         const cssBundleRoutes = parts.map((part, idx) => {
@@ -484,39 +553,11 @@ hexo.extend.filter.register('after_generate', async function () {
       }
     }
 
-    // Per-page JS bundle
-    if (cfg.bundle_js && deps.js.length) {
-      const key = deps.js.join('|');
-      let jsBundleRoute = jsBundleCache.get(key);
-      if (!jsBundleRoute) {
-        let combined = '';
-        for (const f of deps.js) {
-          const js = await readRoute(route, f);
-          if (js == null) continue;
-          combined += `\n/* ${f} */\n;` + js + '\n;';
-        }
-        if (cfg.minify_js !== false) combined = minifyJS(combined);
-        jsBundleRoute = `assets/page-${hash(key + combined)}.js`;
-        route.set(jsBundleRoute, combined);
-        jsBundleCache.set(key, jsBundleRoute);
-      }
-      let replaced = false;
-      html = html.replace(/<script\b([^>]*)src=["']([^"']+)["']([^>]*)><\/script>\s*/gi, (full, pre, src, post) => {
-        if (!isLocalAsset(src)) return full;
-        const nr = normalizeRoute(src);
-        if (!deps.js.includes(nr)) return full;
-        if (replaced) return '';
-        replaced = true;
-        deps.js.forEach(f => replacedOriginals.add(f));
-        const attrs = (pre + ' ' + post);
-        const defer = /\bdefer\b/i.test(attrs) ? ' defer' : '';
-        return `<script src="/${jsBundleRoute}"${defer}></script>`;
-      });
-    } else if (cfg.minify_js !== false && deps.js.length) {
+    if (cfg.minify_js !== false && deps.js.length) {    } else if (cfg.minify_js !== false && deps.js.length) {
       // minify local JS files in place (no bundling/removal)
       for (const f of deps.js) {
-        if (jsBundleCache.has('min:' + f)) continue;
-        jsBundleCache.set('min:' + f, true);
+        if (minifiedJS.has('min:' + f)) continue;
+        minifiedJS.add('min:' + f);
         const js = await readRoute(route, f);
         if (js == null) continue;
         route.set(f, minifyJS(js));
@@ -526,17 +567,23 @@ hexo.extend.filter.register('after_generate', async function () {
     if (cfg.minify_html !== false) html = minifyHTML(html, cfg);
     htmlMap[r] = html;
     route.set(r, html);
-  }));
+  }, concurrency);
 
   const removed = [];
   if (cfg.remove_original_assets) {
-    // Safety: only remove assets no longer referenced by any generated HTML
-    const finalHtml = Object.values(htmlMap).join('\n');
-    for (const f of replacedOriginals) {
+    // Safety: only remove assets no longer referenced by any generated HTML.
+    // Avoid joining all HTML into one giant string on large sites.
+    const refCheck = (f) => {
       const ref = '/' + f.replace(/^\//, '');
-      if (finalHtml.includes(ref) || finalHtml.includes('"' + f + '"') || finalHtml.includes("'" + f + "'")) {
-        continue;
+      for (const r of htmlFiles) {
+        const h = htmlMap[r];
+        if (!h) continue;
+        if (h.includes(ref) || h.includes('"' + f + '"') || h.includes("'" + f + "'")) return true;
       }
+      return false;
+    };
+    for (const f of replacedOriginals) {
+      if (refCheck(f)) continue;
       try { route.remove(f); removed.push(f); } catch (e) {}
     }
   }
@@ -551,7 +598,10 @@ hexo.extend.filter.register('after_generate', async function () {
     };
     route.set('assets/optimizer-manifest.json', JSON.stringify(manifest, null, 2));
   }
-});
+  if (cfg.log_stats !== false) {
+    this.log.info(`[optimizer] pages=${htmlFiles.length} css=${cssFiles.length} js=${jsFiles.length} removed=${removed.length} time=${Date.now()-t0}ms`);
+  }
+}, 9999);
 }
 
 if (typeof hexo !== 'undefined' && hexo.extend) { try { register(hexo); } catch (e) {} }

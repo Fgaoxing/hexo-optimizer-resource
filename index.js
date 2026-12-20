@@ -2,6 +2,7 @@
 
 const accelerator = require('./accelerator');
 const optimizer = require('./optimizer');
+const renderer = require('./renderer');
 
 function register(hexo) {
   if (!hexo || hexo.__hexoOptimizerResourceRegistered) return;
@@ -17,4 +18,4 @@ if (typeof hexo !== 'undefined' && hexo && hexo.extend) {
   }
 }
 
-module.exports = { accelerator, optimizer, register };
+module.exports = { accelerator, optimizer, renderer, register };

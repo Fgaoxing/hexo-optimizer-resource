@@ -1,58 +1,96 @@
+# Hexo Optimizer Resource
+
 <p align="center">
-  <img src="./assets/headimg.svg" alt="Hexo Optimizer Resource" width="100%" />
+  <img src="assets/hexo-optimizer-resource.svg" alt="Hexo Optimizer Resource" width="820">
 </p>
 
-Hexo 构建加速器 + 资源优化器（独立 npm 包）。
+Hexo 独立构建优化包（大站点优先）。
 
-- **加速器**：内存缓存 / Hexo 原生缓存（`hexo clean` 可清理）/ 可选磁盘缓存，减少重复数据获取与模板重复编译。
-- **优化器**：HTML / CSS / JS / 内联脚本样式压缩、CSS 裁剪、资源合并与清理。
+- `renderer.js`：EJS 模板预合并 + 编译缓存劫持（只做 EJS 合并，不处理 Markdown）
+- `optimizer.js`：HTML/CSS/JS 压缩，CSS 打包/分片/无用选择器裁剪
 
-## 安装（自动引入）
+## 安装
 
 ```bash
 npm install hexo-optimizer-resource --save
 ```
 
-Hexo 会自动加载 `node_modules` 中以 `hexo-` 开头的插件（需在站点 `package.json` 依赖中）。安装后无需手动引入脚本。
+包名以 `hexo-` 开头，Hexo 会自动加载。
 
-## 配置
-
-在站点 `_config.yml` 中添加配置（站点配置优先；当主题为 Jian 时，也会读取主题配置并合并，站点配置覆盖主题配置）：
+## 推荐配置（激进）
 
 ```yml
 accelerator:
   enable: true
-  memory: true
-  hexo_cache: true   # 使用 Hexo 原生缓存，hexo clean 可清理
-  disk: false        # 可选磁盘缓存（本地重复构建）
-  deep: true         # 生成周期内缓存 locals/计算结果
-  precompile: true   # EJS 模板预编译/静态 include 合并
-  engines: [ejs]     # 非 ejs 引擎暂停预编译
+  precompile: true
+  engines: [ejs]
+  concurrency: 8
   log_stats: true
 
 optimizer:
   enable: true
+  concurrency: 16
   minify_html: true
-  minify_inline_js: true
-  minify_inline_css: true
   minify_js: true
   minify_css: true
+  minify_inline_js: true
+  minify_inline_css: true
+  merge_css_props: true
   prune_css: true
-  bundle_js: false
+  bundle_css: true
+  css_chunk_kb: 20
   remove_original_assets: true
+  emit_manifest: true
+  max_external_js: 20
+  log_stats: true
 ```
 
-## 工作原理（简要）
+## Accelerator（仅 EJS 合并）
 
-- 加速器：在生成周期内缓存重复的 Hexo `locals` 读取与远程资源；模板预编译时对静态 `include` 做合并并并发编译。
-- 优化器：扫描页面依赖资源，压缩/合并 CSS/JS，压缩 HTML 与内联 JS/CSS，按需裁剪未使用 CSS，并清理已替换的原文件。
+| 选项 | 类型 | 默认值 | 说明 |
+|---|---|---:|---|
+| `enable` | boolean | `true` | 总开关。 |
+| `precompile` | boolean | `true` | 预编译/静态 include+partial 合并。 |
+| `engines` | string[] | `['ejs']` | 仅处理 EJS；非 EJS 自动暂停。 |
+| `template_engine` | string | - | 旧写法（单个引擎名）。 |
+| `concurrency` | number | `8` | 预编译并发。 |
+| `log_stats` | boolean | `true` | 输出统计。 |
 
-## 注意事项
+## Optimizer
 
-- `hexo clean` 会清理 Hexo 原生缓存（`hexo_cache`）与 public 输出。
-- 预编译默认仅针对 EJS；其他模板引擎请通过 `engines` 配置控制（可暂停）。
-- 优化器默认在开启后执行 HTML/JS/CSS/内联资源优化；如遇到特殊脚本兼容问题，可单独关闭对应项。
-- 本包作为 Hexo 插件使用，建议安装在站点项目中。
+| 选项 | 类型 | 默认值 | 说明 |
+|---|---|---:|---|
+| `enable` | boolean | `false` | 总开关（需显式开启）。 |
+| `concurrency` | number | `8` | 处理并发。 |
+| `minify_html` | boolean | `true` | 压缩 HTML。 |
+| `minify_js` | boolean | `true` | 压缩 JS（`uglify-js`）。 |
+| `minify_css` | boolean | `true` | 压缩 CSS（自实现）。 |
+| `minify_inline_js` | boolean | `true` | 压缩内联 `<script>`。 |
+| `minify_inline_css` | boolean | `true` | 压缩内联 `<style>`。 |
+| `merge_css_props` | boolean | `false` | 合并重复 CSS 声明（谨慎）。 |
+| `prune_css` | boolean | `false` | 裁剪未使用选择器（谨慎）。 |
+| `bundle_css` | boolean | `true` | 按页面依赖打包 CSS（含 `@import`）。 |
+| `css_chunk_kb` | number | `20` | CSS 分片大小（KB），`0` 不分片。 |
+| `remove_original_assets` | boolean | `false` | 删除已替换且无引用的原资源。 |
+| `emit_manifest` | boolean | `true` | 输出 `assets/optimizer-manifest.json`。 |
+| `max_external_js` | number | `10` | `prune_css` 时外部 JS 抓取上限。 |
+| `log_stats` | boolean | `true` | 输出统计。 |
+
+## 说明
+
+- CSS：自实现压缩/分片/裁剪。JS：外部压缩（`uglify-js`）。不做 JS 合并。
+- 若已使用 `hexo-minify` 等插件，不要重复压缩同类资源。
+- `prune_css` 为激进选项，可能误删动态 class；出问题时先关闭。
+
+## 验证
+
+```bash
+node --check index.js
+node --check accelerator.js
+node --check renderer.js
+node --check optimizer.js
+node --check minify.js
+```
 
 ## License
 

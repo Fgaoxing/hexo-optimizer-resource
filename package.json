@@ -16,7 +16,9 @@
   "files": [
     "index.js",
     "accelerator.js",
+    "renderer.js",
     "optimizer.js",
+    "minify.js",
     "README.md"
   ],
   "peerDependencies": {
@@ -29,5 +31,8 @@
   "bugs": {
     "url": "https://github.com/Fgaoxing/hexo-optimizer-resource/issues"
   },
-  "homepage": "https://github.com/Fgaoxing/hexo-optimizer-resource#readme"
+  "homepage": "https://github.com/Fgaoxing/hexo-optimizer-resource#readme",
+  "dependencies": {
+    "uglify-js": "^3.19.3"
+  }
 }
